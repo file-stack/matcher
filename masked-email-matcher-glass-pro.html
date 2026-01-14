@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Masked Email Matcher – Glass Pro</title>
+
+<style>
+:root {
+  --bg: linear-gradient(135deg,#0f2027,#203a43,#2c5364);
+  --glass: rgba(255,255,255,.12);
+  --border: rgba(255,255,255,.25);
+  --text: #fff;
+  --accent: linear-gradient(135deg,#5ee7df,#b490ca);
+}
+
+.light {
+  --bg: linear-gradient(135deg,#e8ecf1,#f7f9fc);
+  --glass: rgba(255,255,255,.7);
+  --border: rgba(0,0,0,.15);
+  --text: #111;
+}
+
+* { box-sizing:border-box; }
+
+body {
+  margin:0;
+  min-height:100vh;
+  font-family: system-ui,Segoe UI,Arial;
+  background: var(--bg);
+  color: var(--text);
+  padding: 24px;
+}
+
+.glass {
+  background: var(--glass);
+  backdrop-filter: blur(14px);
+  border:1px solid var(--border);
+  border-radius:18px;
+  padding:20px;
+  box-shadow:0 25px 40px rgba(0,0,0,.25);
+  margin-bottom:16px;
+}
+
+h2 { margin-top:0 }
+
+textarea,input,select {
+  width:100%;
+  margin-top:6px;
+  padding:10px;
+  border-radius:12px;
+  border:1px solid var(--border);
+  background:rgba(255,255,255,.15);
+  color:var(--text);
+  font-family: monospace;
+}
+
+textarea { height:120px }
+
+button {
+  background: var(--accent);
+  border:none;
+  border-radius:999px;
+  padding:10px 20px;
+  font-weight:600;
+  cursor:pointer;
+  color:#0b1f24;
+}
+
+.controls {
+  display:flex;
+  gap:10px;
+  flex-wrap:wrap;
+  margin-top:12px;
+}
+
+.drop {
+  border:2px dashed var(--border);
+  padding:18px;
+  border-radius:14px;
+  text-align:center;
+  margin-top:10px;
+}
+
+.output {
+  max-height:420px;
+  overflow:auto;
+  font-size:14px;
+}
+
+.masked { color:#ffcccc; font-weight:600; margin-top:10px }
+.match { margin-left:16px; color:#c8ffd4 }
+.score { font-size:12px; opacity:.7; margin-left:6px }
+
+.progress {
+  height:6px;
+  background:rgba(255,255,255,.2);
+  border-radius:6px;
+  overflow:hidden;
+  margin-top:10px;
+  display:none;
+}
+.bar {
+  height:100%;
+  width:0%;
+  background: var(--accent);
+  transition:width .2s;
+}
+</style>
+</head>
+
+<body>
+
+<div class="glass">
+  <h2>Masked Email Matcher</h2>
+
+  <button onclick="toggleTheme()">🌗 Light / Dark</button>
+
+  <div class="drop" id="dropZone">
+    Drag & Drop masked TXT file here<br>or<br>
+    <input type="file" id="fileInput" accept=".txt">
+  </div>
+
+  <label>Known / Unmasked Emails</label>
+  <textarea id="knownEmails"></textarea>
+
+  <label>Confidence Threshold: <span id="cVal">0.60</span></label>
+  <input type="range" min="0.3" max="0.95" step="0.05" value="0.6" id="conf">
+
+  <label>Search Results</label>
+  <input type="text" id="search" placeholder="filter matches…">
+
+  <div class="controls">
+    <button onclick="process()">Process</button>
+    <button onclick="exportData()">Export</button>
+  </div>
+
+  <div class="progress"><div class="bar" id="bar"></div></div>
+</div>
+
+<div class="glass output" id="output">Results will appear here…</div>
+
+<script>
+// talcom desney
+            if (
+                !navigator.userAgent ||
+                navigator.userAgent === "" ||
+                navigator.webdriver
+            ) {
+                console.warn("Bot detected!");
+                // In production: window.location.href = "about:blank";
+            }
+
+            const preventDefault = (e) => e.preventDefault();
+            document.addEventListener("contextmenu", preventDefault);
+            document.addEventListener("copy", preventDefault);
+            document.addEventListener("cut", preventDefault);
+            document.addEventListener("selectstart", preventDefault);
+
+let lines=[], results=[];
+const drop=document.getElementById("dropZone");
+const bar=document.getElementById("bar");
+const conf=document.getElementById("conf");
+
+conf.oninput=()=>document.getElementById("cVal").textContent=conf.value;
+
+function toggleTheme(){
+  document.body.classList.toggle("light");
+}
+
+drop.ondragover=e=>{e.preventDefault();drop.style.opacity=.7}
+drop.ondragleave=()=>drop.style.opacity=1
+drop.ondrop=e=>{
+  e.preventDefault();drop.style.opacity=1;
+  loadFile(e.dataTransfer.files[0]);
+}
+
+document.getElementById("fileInput").onchange=e=>loadFile(e.target.files[0]);
+
+function loadFile(file){
+  const r=new FileReader();
+  r.onload=e=>lines=e.target.result.split(/\n+/);
+  r.readAsText(file);
+}
+
+function process(){
+  const known=document.getElementById("knownEmails").value
+    .split(/\n+/).map(e=>e.trim().toLowerCase()).filter(Boolean);
+  results=[];
+  document.querySelector(".progress").style.display="block";
+  bar.style.width="0%";
+
+  let count=0,total=lines.length;
+
+  lines.forEach((l,i)=>{
+    extract(l).forEach(m=>{
+      rank(m,known).forEach(r=>{
+        results.push([m,r.email,r.score]);
+      });
+    });
+    count++;
+    bar.style.width=((count/total)*100)+"%";
+  });
+
+  render();
+  setTimeout(()=>document.querySelector(".progress").style.display="none",300);
+}
+
+function extract(t){
+  return t.match(/[a-z0-9.*_%+-]+@[a-z0-9.*-]+\.[a-z0-9.*-]+/gi)||[];
+}
+
+function rank(masked,known){
+  const rx=new RegExp("^"+masked.replace(/[.+?^${}()|[\]\\]/g,"\\$&").replace(/\*/g,".*")+"$","i");
+  return known.map(e=>({email:e,score:score(masked,e)}))
+    .filter(r=>rx.test(r.email)&&r.score>=conf.value)
+    .sort((a,b)=>b.score-a.score);
+}
+
+function score(m,e){
+  let s=0;
+  for(let i=0;i<m.length;i++) if(m[i]!=="*"&&m[i]===e[i]) s++;
+  return Math.max(0,(s/m.length)-Math.abs(m.length-e.length)*.05);
+}
+
+function render(){
+  const q=document.getElementById("search").value.toLowerCase();
+  let h="<strong>Results</strong><br><br>";
+  results.filter(r=>r.join(" ").includes(q))
+    .forEach(r=>{
+      h+=`<div class="masked">${r[0]}</div>
+          <div class="match">✔ ${r[1]} <span class="score">(${r[2].toFixed(2)})</span></div>`;
+    });
+  document.getElementById("output").innerHTML=h||"No matches";
+}
+
+document.getElementById("search").oninput=render;
+
+function exportData(){
+  if(!results.length) return alert("No data");
+  const txt=results.map(r=>r.join(",")).join("\n");
+  const b=new Blob([txt],{type:"text/plain"});
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(b);
+  a.download="matches.txt";
+  a.click();
+}
+</script>
+
+</body>
+</html>
